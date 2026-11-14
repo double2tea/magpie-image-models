@@ -8,6 +8,8 @@ import {
   errorResponse,
   fileByField,
   imageRefs,
+  imageModel,
+  imageProviderModels,
   jsonResponse,
   normalizeMime,
   parseDataURI,
@@ -18,23 +20,17 @@ import {
   validateImageRequest,
 } from "../common.mjs"
 import { modelCapabilities, modelEntries } from "../catalog.mjs"
+import { waveSpeedCapabilities } from "../wavespeed-schema.mjs"
 
 const PROVIDER = "image-models/wavespeed"
 const BASE = "https://api.wavespeed.ai"
 const MODELS = modelEntries(PROVIDER).map(([id, name]) => [id, name, modelCapabilities(PROVIDER, id),
   { size: "aspect-resolution" }])
 
-function endpointFor(model, hasImages) {
-  const editModel = modelCapabilities(PROVIDER, model).editModel
+function endpointFor(model, hasImages, definitions) {
+  const editModel = definitions[model]?.capabilities.editModel
   if (hasImages && editModel) return editModel
   return model
-}
-
-function modelKind(model) {
-  if (model.includes("ideogram")) return "ideogram"
-  if (model.includes("seedream")) return "seedream"
-  if (model.includes("h3-image")) return "h3"
-  return "flux"
 }
 
 async function httpJSON(url, key, { method = "GET", body, signal } = {}) {
@@ -119,8 +115,8 @@ function mimeOf(file) {
   return ({ ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".heic": "image/heic", ".heif": "image/heif" })[ext] || "application/octet-stream"
 }
 
-function buildBody(model, fields, urls, size) {
-  const kind = modelKind(model)
+function buildBody(model, fields, urls, size, capabilities) {
+  const singularImage = capabilities.referenceStyle === "image"
   const body = { prompt: String(fields.prompt || "") }
   const aspect = fields.aspect_ratio || fields.aspectRatio || size?.aspect
   if (aspect) body.aspect_ratio = aspect
@@ -128,13 +124,12 @@ function buildBody(model, fields, urls, size) {
   if (resolution) body.resolution = String(resolution).toLowerCase()
   if (fields.output_format) body.output_format = String(fields.output_format).toLowerCase()
   if (fields.enable_prompt_expansion !== undefined) body.enable_prompt_expansion = fields.enable_prompt_expansion === true || fields.enable_prompt_expansion === "true"
-  if (kind === "ideogram" && fields.quality) body.quality = fields.quality
-  if (kind === "seedream" && fields.background) body.background = fields.background
-  if (kind === "ideogram" && urls.length) {
+  if (fields.quality) body.quality = fields.quality
+  if (fields.background) body.background = fields.background
+  if (fields.edit_precision) body.edit_precision = fields.edit_precision
+  if (singularImage && urls.length) {
     body.image = urls[0]
     if (urls.length > 1) body.reference_images = urls.slice(1)
-    if (fields.mask_url) body.mask_url = fields.mask_url
-    if (fields.edit_precision) body.edit_precision = fields.edit_precision
   } else if (urls.length) {
     body.images = urls
   }
@@ -146,29 +141,44 @@ function outputURLs(value) {
   return rows.map((row) => typeof row === "string" ? row : row?.url).filter(Boolean)
 }
 
-async function generate({ requestURL, init, key, provider, base }) {
+async function generate({ requestURL, init, key, provider, base, definitions }) {
   const request = await readImageRequest(requestURL, init)
   if (!request.path.endsWith("/images/generations") && !request.path.endsWith("/images/edits")) {
     return errorResponse(404, `${provider} serves only /images/generations and /images/edits`)
   }
   if ((init.method || "POST").toUpperCase() !== "POST") return errorResponse(405, "use POST to generate an image")
   const fields = requestFields(request)
+  if (fields.enable_prompt_expansion !== undefined &&
+      ![true, false, "true", "false"].includes(fields.enable_prompt_expansion)) {
+    return errorResponse(400, "enable_prompt_expansion must be a boolean")
+  }
   if (fields.n !== undefined && Number(fields.n) !== 1) return errorResponse(400, "WaveSpeed supports one image per request through this plugin")
   if (fields.complexity) return errorResponse(400, "WaveSpeed does not support the Magpie complexity parameter through this plugin")
   const requestedModel = String(fields.model || "").trim()
-  if (!MODELS.some(([id]) => id === requestedModel)) return errorResponse(400, `choose one of the ${provider} models`)
+  if (!definitions[requestedModel]) return errorResponse(400, `choose one of the ${provider} models`)
   const files = requestFiles(request)
   const refs = imageRefs(fields, files)
-  const model = endpointFor(requestedModel, refs.length > 0)
-  const capabilities = modelCapabilities(provider, model)
+  const model = endpointFor(requestedModel, refs.length > 0, definitions)
+  const capabilities = definitions[model]?.capabilities
   if (fields.edit_precision && !capabilities.editPrecision) {
     return errorResponse(400, `${provider} model ${model} does not support edit_precision`)
   }
-  const { size } = validateImageRequest({ provider, model, fields, files, capabilities,
-    sizeMode: "aspect-resolution", requestPath: request.path })
-  const urls = await resolveRefs(refs, base, key, init.signal)
-  const body = buildBody(model, fields, urls, size)
+  if (fields.edit_precision && capabilities.generate && !refs.length) {
+    return errorResponse(400, "edit_precision requires a reference image")
+  }
+  const { size } = validateImageRequest({ provider, model, fields, files, refs, capabilities,
+    sizeMode: "aspect-resolution", requestPath: request.path,
+    parameters: ["aspect_ratio", "aspectRatio", "resolution", "image_size", "imageSize",
+      "quality", "background", "output_format", "mask", "mask_url", "edit_precision", "enable_prompt_expansion"] })
+  const resolution = fields.resolution || fields.image_size || fields.imageSize || size?.tier
   const mask = fileByField(files, "mask")
+  const maskedSize = capabilities.omitAspectRatioWithMask && (mask || fields.mask || fields.mask_url)
+  const preciseSize = capabilities.omitAspectRatioWithHighPrecision && fields.edit_precision === "high"
+  if (resolution && (maskedSize || preciseSize)) {
+    return errorResponse(400, "resolution cannot be applied with a mask or high edit precision")
+  }
+  const urls = await resolveRefs(refs, base, key, init.signal)
+  const body = buildBody(model, fields, urls, size, capabilities)
   if (mask) body.mask_url = await resolveImage(dataURI(mask.bytes, mask.mime), base, key, init.signal)
   else if (fields.mask_url || fields.mask) body.mask_url = await resolveImage(fields.mask_url || fields.mask, base, key, init.signal)
   const submitted = await httpJSON(`${base}/api/v3/${model}`, key, { method: "POST", body, signal: init.signal })
@@ -190,16 +200,63 @@ async function generate({ requestURL, init, key, provider, base }) {
 }
 
 export async function WaveSpeedImages(input, options = {}) {
-  return provider(input, options)
+  let definitions = Object.fromEntries(MODELS.map(([id, name, capabilities]) => [id, { name, capabilities }]))
+  const custom = options.models ?? {}
+  if (!custom || typeof custom !== "object" || Array.isArray(custom)) throw new Error("models must map model IDs to capability definitions")
+  for (const [id, value] of Object.entries(custom)) {
+    if (!value || typeof value !== "object" || Array.isArray(value) ||
+        value.capabilities !== undefined && (!value.capabilities || typeof value.capabilities !== "object" || Array.isArray(value.capabilities))) {
+      throw new Error(`Invalid WaveSpeed model override: ${id}`)
+    }
+  }
+  function override(models) {
+    for (const [id, value] of Object.entries(custom)) {
+      if (!models[id]) throw new Error(`WaveSpeed model requires a verified request schema: ${id}`)
+      models[id] = { ...models[id], ...value, capabilities: { ...models[id].capabilities, ...value.capabilities } }
+    }
+    return models
+  }
+  definitions = override(definitions)
+  const api = options.baseURL || BASE
+  const plugin = await createOpenAICompatibleImageProvider({
+    id: PROVIDER, name: "WaveSpeed Images", base: BASE,
+    models: Object.entries(definitions).map(([id, model]) => [id, model.name, model.capabilities, { size: "aspect-resolution" }]),
+    generate: (request) => generate({ ...request, definitions }),
+    label: "WaveSpeed API key", labelZh: "WaveSpeed API Key", placeholder: "wsk_…",
+  })(input, options)
+  plugin.provider = {
+    id: PROVIDER,
+    models: async (current, { auth, signal } = {}) => {
+      if (auth?.type !== "api" || !auth.key) throw new Error("WaveSpeed must be signed in to discover model capabilities")
+      const rows = await httpJSON(`${api}/api/v3/models`, auth.key, { signal })
+      if (!Array.isArray(rows)) throw new Error("WaveSpeed returned no model schema list")
+      const next = {}
+      const excluded = []
+      for (const row of rows) {
+        if (!["text-to-image", "image-to-image"].includes(row.type)) continue
+        const id = row.model_id
+        if (typeof id !== "string" || !id || /[\s?#]/.test(id)) continue
+        try {
+          next[id] = { name: row.name || id, capabilities: waveSpeedCapabilities(row, definitions[id]?.capabilities) }
+        } catch (error) {
+          excluded.push(`${id}: ${error.message}`)
+        }
+      }
+      // Pair only the explicitly maintained routes; never infer edit routes from names.
+      for (const [id, , capabilities] of MODELS) {
+        const target = capabilities.editModel
+        if (next[id] && target && next[target]) {
+          Object.assign(next[id].capabilities, { edit: true, editModel: target,
+            maxReferences: next[target].capabilities.maxReferences })
+        }
+      }
+      if (!Object.keys(next).length) throw new Error("WaveSpeed returned no compatible image schemas")
+      if (excluded.length) console.warn(`[image-models] excluded ${excluded.length} unsupported WaveSpeed schemas: ${excluded.slice(0, 3).join("; ")}`)
+      definitions = override(next)
+      const catalog = Object.fromEntries(Object.entries(definitions).map(([id, model]) =>
+        [id, imageModel(id, model.name, model.capabilities, { size: "aspect-resolution" })]))
+      return imageProviderModels(catalog, api, current)
+    },
+  }
+  return plugin
 }
-
-const provider = createOpenAICompatibleImageProvider({
-  id: PROVIDER,
-  name: "WaveSpeed Images",
-  base: BASE,
-  models: MODELS,
-  generate,
-  label: "WaveSpeed API key",
-  labelZh: "WaveSpeed API Key",
-  placeholder: "wsk_…",
-})

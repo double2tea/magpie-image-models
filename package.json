@@ -6,9 +6,12 @@
   "main": "index.mjs",
   "files": [
     "README.md",
+    "MEDIA-CONTRACT.md",
+    "CAPABILITY-VERIFICATION.md",
     "LICENSE",
     "index.mjs",
     "common.mjs",
+    "wavespeed-schema.mjs",
     "catalog.json",
     "catalog.mjs",
     "providers/"
@@ -23,7 +26,7 @@
     "url": "https://github.com/double2tea/magpie-image-models/issues"
   },
   "scripts": {
-    "test": "node --test index.test.mjs"
+    "test": "node --test *.test.mjs"
   },
   "keywords": [
     "opencode",

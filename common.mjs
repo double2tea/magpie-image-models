@@ -114,6 +114,11 @@ async function formFiles(form) {
   for (const [name, value] of form.entries()) {
     if (typeof value === "string") {
       if (fields[name] === undefined) fields[name] = value
+      else if (["image", "image[]", "images", "reference_images"].includes(name)) {
+        fields[name] = [...listValue(fields[name]), ...listValue(value)]
+      } else {
+        throw Object.assign(new Error(`Duplicate image parameter: ${name}`), { status: 400 })
+      }
       continue
     }
     const bytes = new Uint8Array(await value.arrayBuffer())
@@ -159,11 +164,11 @@ export function imageRefs(fields, files) {
       refs.push({ kind: "bytes", bytes: file.bytes, mime: file.mime, name: file.name })
     }
   }
-  for (const key of ["images", "image", "reference_images"]) {
+  for (const key of ["images", "image", "image[]", "reference_images"]) {
     const value = fields[key]
-    if (value == null) continue
+    if (value === undefined) continue
     for (const item of listValue(value)) {
-      if (typeof item === "string") refs.push({ kind: "value", value: item })
+      if (typeof item === "string" && item.trim()) refs.push({ kind: "value", value: item })
       else if (item && typeof item.url === "string") refs.push({ kind: "value", value: item.url })
       else if (item && typeof item.image_url === "string") refs.push({ kind: "value", value: item.image_url })
       else if (item && typeof item.image_url?.url === "string") refs.push({ kind: "value", value: item.image_url.url })
@@ -175,6 +180,52 @@ export function imageRefs(fields, files) {
 
 export function maskFile(files) {
   return files.find((file) => file.field === "mask") || null
+}
+
+// This describes what the adapter consumes, independently of vendor capability limits.
+export function validateRequestParameters({ fields, files, parameters, provider }) {
+  const references = ["image", "image[]", "images", "reference_images"]
+  const allowed = new Set(["model", "prompt", "size", "n", "response_format", ...references, ...parameters])
+  for (const key of Object.keys(fields)) {
+    if (!allowed.has(key)) {
+      throw Object.assign(new Error(`${provider} does not map parameter ${key}`), { status: 400 })
+    }
+  }
+  if (fields.response_format !== undefined && fields.response_format !== "b64_json") {
+    throw Object.assign(new Error("response_format must be b64_json through this plugin"), { status: 400 })
+  }
+  for (const key of ["size", "quality", "background", "output_format", "aspect_ratio", "aspectRatio",
+    "resolution", "image_size", "imageSize", "edit_precision"]) {
+    if (fields[key] !== undefined && (typeof fields[key] !== "string" || !fields[key].trim())) {
+      throw Object.assign(new Error(`${key} must be a non-empty string`), { status: 400 })
+    }
+  }
+  if (fields.n !== undefined && !["number", "string"].includes(typeof fields.n)) {
+    throw Object.assign(new Error("n must be a positive integer"), { status: 400 })
+  }
+  for (const file of files) {
+    const mappedFile = references.includes(file.field) ||
+      (["mask", "markup"].includes(file.field) && allowed.has(file.field))
+    if (!mappedFile) {
+      throw Object.assign(new Error(`${provider} does not map file parameter ${file.field}`), { status: 400 })
+    }
+  }
+  for (const names of [["mask", "mask_url"], ["markup"]]) {
+    const sources = names.filter((key) => fields[key] !== undefined).length +
+      files.filter((file) => names.includes(file.field)).length
+    if (sources > 1) throw Object.assign(new Error(`Supply ${names[0]} only once`), { status: 400 })
+    for (const key of names) {
+      if (fields[key] !== undefined && (typeof fields[key] !== "string" || !fields[key])) {
+        throw Object.assign(new Error(`${key} must be a URL or data URI string`), { status: 400 })
+      }
+    }
+  }
+  for (const names of [["aspect_ratio", "aspectRatio"], ["resolution", "image_size", "imageSize"]]) {
+    const values = names.filter((key) => fields[key] !== undefined).map((key) => String(fields[key]).toUpperCase())
+    if (new Set(values).size > 1) {
+      throw Object.assign(new Error(`Conflicting image parameters: ${names.join(", ")}`), { status: 400 })
+    }
+  }
 }
 
 export function sizeInfo(value) {
@@ -203,9 +254,16 @@ export function sizeInfo(value) {
   }
 }
 
-export function validateImageRequest({ provider, model, fields, files, capabilities, sizeMode, requestPath }) {
+export function validateImageRequest({
+  provider, model, fields, files, capabilities, sizeMode, requestPath, parameters,
+  refs,
+}) {
+  if (parameters) validateRequestParameters({ fields, files, parameters, provider })
   if (!capabilities) throw Object.assign(new Error(`unknown model for ${provider}: ${model}`), { status: 400 })
   if (typeof fields.prompt !== "string" || !fields.prompt.trim()) throw Object.assign(new Error("prompt must be a non-empty string"), { status: 400 })
+  if (capabilities.promptMax != null && Array.from(fields.prompt).length > capabilities.promptMax) {
+    throw Object.assign(new Error(`prompt exceeds ${capabilities.promptMax} characters`), { status: 400 })
+  }
   const size = sizeInfo(fields.size)
   if (fields.size && fields.size !== "auto") {
     if (sizeMode === "aspect-resolution" && !size) {
@@ -215,8 +273,14 @@ export function validateImageRequest({ provider, model, fields, files, capabilit
       throw Object.assign(new Error(`${provider} image size must be WIDTHxHEIGHT or auto`), { status: 400 })
     }
   }
-  const aspect = fields.aspect_ratio || fields.aspectRatio || size?.aspect
-  const refs = imageRefs(fields, files)
+  const explicitAspect = fields.aspect_ratio || fields.aspectRatio
+  const explicitTier = fields.resolution || fields.image_size || fields.imageSize
+  if ((size?.aspect && explicitAspect && size.aspect !== explicitAspect) ||
+      (size?.tier && explicitTier && size.tier !== String(explicitTier).toUpperCase())) {
+    throw Object.assign(new Error("size conflicts with explicit aspect ratio or resolution"), { status: 400 })
+  }
+  const aspect = explicitAspect || size?.aspect
+  refs ??= imageRefs(fields, files)
   const hasMask = Boolean(fileByField(files, "mask") || fields.mask || fields.mask_url)
   const hasMarkup = Boolean(fileByField(files, "markup") || fields.markup)
   if (requestPath?.endsWith("/edits") && !refs.length) {
@@ -249,20 +313,17 @@ export function validateImageRequest({ provider, model, fields, files, capabilit
   if (hasMarkup && hasMask) {
     throw Object.assign(new Error("markup and mask cannot be combined"), { status: 400 })
   }
-  if (fields.output_format) {
-    const format = String(fields.output_format).toLowerCase()
-    if (Array.isArray(capabilities.outputFormats) && !capabilities.outputFormats.includes(format)) {
-      throw Object.assign(new Error(`${provider} model ${model} does not support output_format ${fields.output_format}`), { status: 400 })
+  for (const [field, capability] of [
+    ["output_format", "outputFormats"],
+    ["quality", "qualities"],
+    ["background", "backgrounds"],
+    ["edit_precision", "editPrecision"],
+  ]) {
+    if (!fields[field] || !Array.isArray(capabilities[capability])) continue
+    const value = field === "output_format" ? String(fields[field]).toLowerCase() : String(fields[field])
+    if (!capabilities[capability].includes(value)) {
+      throw Object.assign(new Error(`${provider} model ${model} does not support ${field} ${fields[field]}`), { status: 400 })
     }
-  }
-  if (fields.quality && Array.isArray(capabilities.qualities) && !capabilities.qualities.includes(String(fields.quality))) {
-    throw Object.assign(new Error(`${provider} model ${model} does not support quality ${fields.quality}`), { status: 400 })
-  }
-  if (fields.background && Array.isArray(capabilities.backgrounds) && !capabilities.backgrounds.includes(String(fields.background))) {
-    throw Object.assign(new Error(`${provider} model ${model} does not support background ${fields.background}`), { status: 400 })
-  }
-  if (fields.edit_precision && Array.isArray(capabilities.editPrecision) && !capabilities.editPrecision.includes(String(fields.edit_precision))) {
-    throw Object.assign(new Error(`${provider} model ${model} does not support edit_precision ${fields.edit_precision}`), { status: 400 })
   }
   if (fields.enable_prompt_expansion !== undefined && capabilities.promptExpansion !== true) {
     throw Object.assign(new Error(`${provider} model ${model} does not support prompt expansion`), { status: 400 })
@@ -351,8 +412,12 @@ export async function downloadAsBase64(url, headers = {}, signal) {
 
 export function imageModel(id, name, capabilities, mediaRequest) {
   const supported = {}
-  for (const [field, key] of [["aspectRatios", "aspect_ratio"], ["resolutions", "resolution"], ["sizes", "size"], ["qualities", "quality"], ["backgrounds", "background"]]) {
+  for (const [field, key] of [["aspectRatios", "aspect_ratio"], ["resolutions", "resolution"], ["sizes", "size"], ["qualities", "quality"], ["backgrounds", "background"], ["outputFormats", "output_format"], ["editPrecision", "edit_precision"]]) {
     if (capabilities?.[field]?.length) supported[key] = { type: "enum", values: capabilities[field] }
+  }
+  if (capabilities?.edit === false) supported.input_references = { type: "range", min: 0, max: 0 }
+  else if (Number.isInteger(capabilities?.maxReferences)) {
+    supported.input_references = { type: "range", min: capabilities.generate === false ? 1 : 0, max: capabilities.maxReferences }
   }
   return {
     supported_parameters: supported,
@@ -368,6 +433,21 @@ export function imageModel(id, name, capabilities, mediaRequest) {
     provider: { npm: "@ai-sdk/openai-compatible" },
     capabilities,
   }
+}
+
+export function imageProviderModels(catalog, api, current) {
+  return Object.fromEntries(Object.entries(catalog).map(([id, model]) => [
+    id, {
+      ...current?.models?.[id],
+      ...model,
+      api: { id, url: api, npm: "@ai-sdk/openai-compatible" },
+      capabilities: {
+        ...model.capabilities,
+        input: { text: true, image: model.capabilities?.edit === true },
+        output: { image: true, text: false },
+      },
+    },
+  ]))
 }
 
 export function createOpenAICompatibleImageProvider({
@@ -390,6 +470,10 @@ export function createOpenAICompatibleImageProvider({
     const catalog = Object.fromEntries(models.map(([modelId, modelName, capabilities, mediaRequest]) =>
       [modelId, imageModel(modelId, modelName, capabilities, mediaRequest)]))
     return {
+      provider: {
+        id,
+        models: async (current) => imageProviderModels(catalog, api, current),
+      },
       config: async (cfg) => {
         cfg.provider ??= {}
         cfg.provider[id] = {

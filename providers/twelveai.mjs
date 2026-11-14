@@ -4,7 +4,6 @@ import {
   downloadAsBase64,
   errorResponse,
   fileByField,
-  imageRefs,
   jsonResponse,
   maskFile,
   pollUntil,
@@ -24,9 +23,8 @@ function isGemini(model) {
   return model.startsWith("gemini-")
 }
 
-function buildInput(fields, files, model, size) {
+function buildInput(fields, files, model, size, refs) {
   const input = { prompt: String(fields.prompt || "") }
-  const refs = imageRefs(fields, files)
   if (refs.length) {
     input.images = refs.map((ref) => {
       if (ref.kind === "bytes") return dataURI(ref.bytes, ref.mime)
@@ -45,7 +43,7 @@ function buildInput(fields, files, model, size) {
     }
     if (size?.width) input.size = `${size.width}x${size.height}`
     if (fields.output_format) input.output_format = String(fields.output_format).toLowerCase()
-    for (const key of ["n", "frame_count", "frame_duration_ms"]) {
+    for (const key of ["frame_count", "frame_duration_ms"]) {
       if (fields[key] === undefined || fields[key] === "") continue
       const value = Number(fields[key])
       if (!Number.isInteger(value) || value < 1) throw Object.assign(new Error(`${key} must be a positive integer`), { status: 400 })
@@ -58,7 +56,7 @@ function buildInput(fields, files, model, size) {
     if (markup) input.markup = dataURI(markup.bytes, markup.mime)
     else if (typeof fields.markup === "string" && fields.markup) input.markup = fields.markup
   }
-  if (fields.n !== undefined && input.n === undefined) {
+  if (fields.n !== undefined) {
     const value = Number(fields.n)
     if (!Number.isInteger(value) || value < 1) throw Object.assign(new Error("n must be a positive integer"), { status: 400 })
     input.n = value
@@ -124,9 +122,12 @@ async function generate({ requestURL, init, key, provider, base }) {
   if (!MODELS.some(([id]) => id === model)) return errorResponse(400, `choose one of the ${provider} models`)
   const files = requestFiles(request)
   const capabilities = modelCapabilities(provider, model)
-  const { size } = validateImageRequest({ provider, model, fields, files, capabilities,
+  const parameters = isGemini(model)
+    ? ["aspect_ratio", "aspectRatio", "resolution", "image_size", "imageSize", "mask", "mask_url", "markup"]
+    : ["quality", "background", "output_format", "mask", "mask_url", "markup", "frame_count", "frame_duration_ms"]
+  const { size, refs } = validateImageRequest({ provider, model, fields, files, capabilities, parameters,
     sizeMode: isGemini(model) ? "aspect-resolution" : "pixels", requestPath: request.path })
-  const input = buildInput(fields, files, model, size)
+  const input = buildInput(fields, files, model, size, refs)
   const submitted = await postJSON(`${base}/v1/task/submit`, key, { model, input }, init.signal)
   const taskId = submitted.id || submitted.task_id
   if (!taskId) throw new Error("12ai returned no task id")

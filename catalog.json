@@ -335,6 +335,7 @@
           "name": "FLUX 3 Text-to-Image",
           "mode": "wavespeed",
           "capabilities": {
+        "referenceStyle": "images",
             "generate": true,
             "edit": true,
             "editModel": "black-forest-labs/flux-3/image-edit",
@@ -377,6 +378,7 @@
           "name": "FLUX 3 Image Edit",
           "mode": "wavespeed",
           "capabilities": {
+        "referenceStyle": "images",
             "generate": false,
             "edit": true,
             "maxReferences": 10,
@@ -418,6 +420,7 @@
           "name": "Ideogram 4.5",
           "mode": "wavespeed",
           "capabilities": {
+        "referenceStyle": "image",
             "generate": true,
             "edit": true,
             "editModel": "ideogram-ai/ideogram-v4.5/edit",
@@ -455,6 +458,7 @@
           "name": "Ideogram 4.5 Edit",
           "mode": "wavespeed",
           "capabilities": {
+        "referenceStyle": "image",
             "generate": false,
             "edit": true,
             "maxReferences": 5,
@@ -492,6 +496,7 @@
           "name": "Seedream 5.5",
           "mode": "wavespeed",
           "capabilities": {
+        "referenceStyle": "images",
             "generate": true,
             "edit": true,
             "editModel": "bytedance/seedream-v5.5/edit",
@@ -539,6 +544,7 @@
           "name": "Seedream 5.5 Edit",
           "mode": "wavespeed",
           "capabilities": {
+        "referenceStyle": "images",
             "generate": false,
             "edit": true,
             "maxReferences": 10,
@@ -585,6 +591,7 @@
           "name": "H3 Image",
           "mode": "wavespeed",
           "capabilities": {
+        "referenceStyle": "images",
             "generate": true,
             "edit": true,
             "editModel": "minimax/h3-image/edit",
@@ -629,6 +636,7 @@
           "name": "H3 Image Edit",
           "mode": "wavespeed",
           "capabilities": {
+        "referenceStyle": "images",
             "generate": false,
             "edit": true,
             "maxReferences": 16,

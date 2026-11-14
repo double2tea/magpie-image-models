@@ -1,13 +1,14 @@
 import { CATALOG } from "../catalog.mjs"
 import {
   createOpenAICompatibleImageProvider, dataURI, downloadAsBase64, errorResponse,
-  fetchBytes, imageRefs, jsonResponse, parseDataURI, pollUntil, readImageRequest,
+  fetchBytes, jsonResponse, parseDataURI, pollUntil, readImageRequest,
   requestFields, requestFiles, validateImageRequest,
 } from "../common.mjs"
 
 const providerID = "image-models/rightimage"
 
 async function generate({ requestURL, init, key, base, definitions }) {
+  if ((init.method || "POST").toUpperCase() !== "POST") return errorResponse(405, "use POST to generate an image")
   const root = base.replace(/\/v1(?:beta)?\/?$/, "").replace(/\/+$/, "")
   const pathname = new URL(requestURL).pathname
   const native = pathname.match(/\/models\/([^/:]+):(generateContent|streamGenerateContent)$/)
@@ -19,7 +20,12 @@ async function generate({ requestURL, init, key, base, definitions }) {
     model = decodeURIComponent(native[1])
     definition = definitions[model]
     if (definition?.mode !== "gemini") return errorResponse(400, "Choose a configured Gemini image model")
-    body = { ...JSON.parse(init.body), async: true }
+    const request = await readImageRequest(requestURL, init)
+    if (request.files.length) return errorResponse(400, "Gemini native requests require JSON")
+    if (request.fields.async !== undefined && request.fields.async !== true) {
+      return errorResponse(400, "Right Code requires async=true through this plugin")
+    }
+    body = { ...request.fields, async: true }
     const references = (body.contents ?? []).flatMap((content) => content.parts ?? [])
       .filter((part) => part.inline_data || part.inlineData || part.file_data || part.fileData)
     if (references.length && !definition.capabilities.edit) return errorResponse(400, "Model does not support reference editing")
@@ -38,9 +44,11 @@ async function generate({ requestURL, init, key, base, definitions }) {
     model = String(fields.model || "")
     definition = definitions[model]
     const capabilities = definition?.capabilities
-    const { size } = validateImageRequest({ provider: providerID, model, fields, files, capabilities,
+    const parameters = definition?.mode === "gemini"
+      ? ["aspect_ratio", "aspectRatio", "resolution", "image_size", "imageSize"]
+      : ["quality", "background", "output_format"]
+    const { size, refs: references } = validateImageRequest({ provider: providerID, model, fields, files, capabilities, parameters,
       sizeMode: definition?.mode === "gemini" ? "aspect-resolution" : "pixels", requestPath: request.path })
-    const references = imageRefs(fields, files)
     if (fields.n !== undefined && (!Number.isInteger(Number(fields.n)) || Number(fields.n) < 1)) {
       return errorResponse(400, "n must be a positive integer")
     }
@@ -48,9 +56,12 @@ async function generate({ requestURL, init, key, base, definitions }) {
       if (fields.n !== undefined && Number(fields.n) !== 1) return errorResponse(400, "Right Code Gemini supports one image per request through this plugin")
       const parts = [{ text: fields.prompt }]
       for (const reference of references) {
-        const image = reference.kind === "bytes" ? reference :
-          reference.value.startsWith("data:") ? parseDataURI(reference.value) :
-            await fetchBytes(reference.value, {}, init.signal)
+        let image = reference
+        if (reference.kind !== "bytes") {
+          image = reference.value.startsWith("data:")
+            ? parseDataURI(reference.value)
+            : await fetchBytes(reference.value, {}, init.signal)
+        }
         if (!image || !image.mime.startsWith("image/")) return errorResponse(400, "Invalid reference image")
         parts.push({ inline_data: { mime_type: image.mime, data: Buffer.from(image.bytes).toString("base64") } })
       }
