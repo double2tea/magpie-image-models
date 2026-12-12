@@ -142,7 +142,10 @@ async function generate({ requestURL, init, key, provider, base }) {
   const outputs = outputsOf(result)
   if (!outputs.length) throw new Error("12ai completed without an image output")
   const data = []
-  for (const url of outputs) data.push(await downloadAsBase64(url, { authorization: `Bearer ${key}` }, init.signal))
+  for (const url of outputs) {
+    const headers = new URL(url).origin === new URL(base).origin ? { authorization: `Bearer ${key}` } : {}
+    data.push(await downloadAsBase64(url, headers, init.signal))
+  }
   return jsonResponse({ created: Math.floor(Date.now() / 1000), data })
 }
 

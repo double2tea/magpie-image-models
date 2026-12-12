@@ -42,6 +42,42 @@
             "promptExpansion": false
           }
         },
+        "gemini-nano-banana-3": {
+          "id": "gemini-nano-banana-3",
+          "name": "Nano Banana 3",
+          "mode": "gemini",
+          "capabilities": {
+            "generate": true,
+            "edit": true,
+            "mask": false,
+            "maxReferences": 14,
+            "resolutions": [
+              "1K",
+              "2K",
+              "4K"
+            ],
+            "aspectRatios": [
+              "1:1",
+              "3:2",
+              "2:3",
+              "3:4",
+              "1:4",
+              "4:1",
+              "4:3",
+              "4:5",
+              "5:4",
+              "1:8",
+              "8:1",
+              "9:16",
+              "16:9",
+              "21:9"
+            ],
+            "outputFormats": null,
+            "qualities": [],
+            "backgrounds": [],
+            "promptExpansion": false
+          }
+        },
         "gemini-nano-banana-2.1": {
           "id": "gemini-nano-banana-2.1",
           "name": "Nano Banana 2.1",
@@ -85,6 +121,43 @@
       "service": "12AI",
       "signup": "https://new.12ai.org/register",
       "models": {
+        "gemini-nano-banana-3": {
+          "id": "gemini-nano-banana-3",
+          "name": "Nano Banana 3",
+          "mode": "gemini",
+          "capabilities": {
+            "generate": true,
+            "edit": true,
+            "mask": false,
+            "maxReferences": 14,
+            "resolutions": [
+              "1K",
+              "2K",
+              "4K",
+              "8K"
+            ],
+            "aspectRatios": [
+              "1:1",
+              "3:2",
+              "2:3",
+              "3:4",
+              "1:4",
+              "4:1",
+              "4:3",
+              "4:5",
+              "5:4",
+              "1:8",
+              "8:1",
+              "9:16",
+              "16:9",
+              "21:9"
+            ],
+            "outputFormats": null,
+            "qualities": [],
+            "backgrounds": [],
+            "promptExpansion": false
+          }
+        },
         "gemini-nano-banana-2.1": {
           "id": "gemini-nano-banana-2.1",
           "name": "Nano Banana 2.1",

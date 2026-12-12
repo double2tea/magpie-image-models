@@ -44,6 +44,27 @@ test("models hooks publish native Magpie routing and additive media metadata", a
   }
 })
 
+test("shared Magpie options keep Right Code additions and WaveSpeed overrides separate", async () => {
+  const options = { models: {
+    future: { name: "Future", mode: "gemini", capabilities: { generate: true, edit: true, maxReferences: 6 } },
+    "gemini-nano-banana-3": { capabilities: { maxReferences: 4 } },
+    "minimax/h3-image/edit": { capabilities: { maxReferences: 2 } },
+  } }
+  const config = { provider: {} }
+  for (const factory of [RightImageGemini, TwelveAIImages, WaveSpeedImages]) {
+    const plugin = await factory({}, options)
+    await plugin.config(config)
+  }
+  const right = config.provider["image-models/rightimage"].models
+  const wave = config.provider["image-models/wavespeed"].models
+  assert.equal(right.future.supported_parameters.input_references.max, 6)
+  assert.equal(right["gemini-nano-banana-3"].supported_parameters.input_references.max, 4)
+  assert.equal(right["minimax/h3-image/edit"], undefined)
+  assert.equal(wave["minimax/h3-image/edit"].supported_parameters.input_references.max, 2)
+  assert.equal(wave.future, undefined)
+  await assert.rejects(WaveSpeedImages({}, { ...options, onlyProvider: "image-models/wavespeed" }), /verified request schema/)
+})
+
 test("WaveSpeed discovers verified schema metadata and uses it for the final request", async () => {
   const plugin = await WaveSpeedImages({}, { baseURL: "https://wavespeed.test",
     models: { "minimax/h3-image/edit": { capabilities: { maxReferences: 2 } } } })
