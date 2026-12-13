@@ -12,12 +12,11 @@ import {
   requestFiles,
   validateImageRequest,
 } from "../common.mjs"
-import { modelCapabilities, modelEntries } from "../catalog.mjs"
+import { CATALOG } from "../catalog.mjs"
+import { discoverImages } from "./discovery.mjs"
 
 const PROVIDER = "image-models/twelveai"
 const BASE = "https://cdn.12ai.org"
-const MODELS = modelEntries(PROVIDER).map(([id, name]) => [id, name, modelCapabilities(PROVIDER, id),
-  { size: id.startsWith("gemini-") ? "aspect-resolution" : "pixels" }])
 
 function isGemini(model) {
   return model.startsWith("gemini-")
@@ -110,7 +109,7 @@ function outputsOf(value) {
   return rows.map((row) => typeof row === "string" ? row : row?.url || row?.output || row?.href).filter(Boolean)
 }
 
-async function generate({ requestURL, init, key, provider, base }) {
+async function generate({ requestURL, init, key, provider, base, definitions }) {
   const request = await readImageRequest(requestURL, init)
   if (!request.path.endsWith("/images/generations") && !request.path.endsWith("/images/edits")) {
     return errorResponse(404, `${provider} serves only /images/generations and /images/edits`)
@@ -119,9 +118,9 @@ async function generate({ requestURL, init, key, provider, base }) {
   const fields = requestFields(request)
   if (fields.complexity) return errorResponse(400, "12ai complexity support is not verified through this plugin")
   const model = String(fields.model || "").trim()
-  if (!MODELS.some(([id]) => id === model)) return errorResponse(400, `choose one of the ${provider} models`)
+  if (!Object.hasOwn(definitions, model)) return errorResponse(400, `choose one of the ${provider} models`)
   const files = requestFiles(request)
-  const capabilities = modelCapabilities(provider, model)
+  const capabilities = definitions[model].capabilities
   const parameters = isGemini(model)
     ? ["aspect_ratio", "aspectRatio", "resolution", "image_size", "imageSize", "mask", "mask_url", "markup"]
     : ["quality", "background", "output_format", "mask", "mask_url", "markup", "frame_count", "frame_duration_ms"]
@@ -157,7 +156,8 @@ const provider = createOpenAICompatibleImageProvider({
   id: PROVIDER,
   name: "12ai Images",
   base: BASE,
-  models: MODELS,
+  definitions: CATALOG.providers[PROVIDER].models,
+  discover: discoverImages,
   generate,
   label: "12ai API key",
   labelZh: "12ai API Key",

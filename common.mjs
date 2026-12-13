@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto"
+
 const IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif", "image/heic", "image/heif"])
 
 export function jsonResponse(value, status = 200) {
@@ -279,6 +281,9 @@ export function validateImageRequest({
       (size?.tier && explicitTier && size.tier !== String(explicitTier).toUpperCase())) {
     throw Object.assign(new Error("size conflicts with explicit aspect ratio or resolution"), { status: 400 })
   }
+  if (sizeMode === "pixels" && size?.width && capabilities.sizes?.length && !capabilities.sizes.includes(`${size.width}x${size.height}`)) {
+    throw Object.assign(new Error(`Unsupported size for ${model}`), { status: 400 })
+  }
   const aspect = explicitAspect || size?.aspect
   refs ??= imageRefs(fields, files)
   const hasMask = Boolean(fileByField(files, "mask") || fields.mask || fields.mask_url)
@@ -454,34 +459,55 @@ export function createOpenAICompatibleImageProvider({
   id,
   name,
   base,
-  models,
-  generate,
-  label,
-  labelZh,
-  placeholder,
+  definitions, discover, generate, label, labelZh, placeholder,
 }) {
-  if (!id || !name || !base || !Array.isArray(models) || typeof generate !== "function") {
-    throw new TypeError("image provider requires id, name, base, models and generate")
-  }
   const authLabel = label || `${name} API key`
   const authLabelZh = labelZh || authLabel
   return async function ImageProvider(_input, options = {}) {
     const api = typeof options.baseURL === "string" && options.baseURL ? options.baseURL : base
-    const catalog = Object.fromEntries(models.map(([modelId, modelName, capabilities, mediaRequest]) =>
-      [modelId, imageModel(modelId, modelName, capabilities, mediaRequest)]))
+    const account = key => createHash("sha256").update(key).digest("hex")
+    const cache = new Map()
+    const catalog = rows => Object.fromEntries(Object.entries(rows).map(([modelId, m]) =>
+      [modelId, imageModel(modelId, m.name, m.capabilities, { size: ["gpt", "openai"].includes(m.mode) ? "pixels" : "aspect-resolution" })]))
+    const shared = { name, npm: "@ai-sdk/openai-compatible", api, models: catalog(definitions) }
+    let latest = 0
     return {
       provider: {
         id,
-        models: async (current) => imageProviderModels(catalog, api, current),
+        async models(current, { auth, signal } = {}) {
+          if (auth?.type !== "api" || !auth.key) return imageProviderModels(catalog(definitions), api, current)
+          const scope = account(auth.key)
+          const version = ++latest
+          const timeout = AbortSignal.timeout(12000)
+          const deadline = signal ? AbortSignal.any([signal, timeout]) : timeout
+          let next
+          try {
+            next = await discover({ api, key: auth.key, signal: deadline, defaults: definitions })
+            deadline.throwIfAborted()
+          } catch (error) {
+            signal?.throwIfAborted()
+            const saved = cache.get(scope)
+            if (!saved) throw error
+            console.warn(`[image-models] ${id} refresh failed, using last successful catalog`)
+            const fallback = imageProviderModels(saved.models, api, current)
+            fallback[Symbol.for("magpie.fellBack")] = true
+            return fallback
+          }
+          const saved = cache.get(scope)
+          if (saved?.version > version) return imageProviderModels(saved.models, api, current)
+          const models = catalog(next)
+          cache.set(scope, { version, models, definitions: next })
+          // Magpie removes extension fields from /models. Design reads this live config.
+          if (version === latest) {
+            shared.models = models
+            shared.mediaCatalogRefreshed = true
+          }
+          return imageProviderModels(models, api, current)
+        },
       },
       config: async (cfg) => {
         cfg.provider ??= {}
-        cfg.provider[id] = {
-          name,
-          npm: "@ai-sdk/openai-compatible",
-          api,
-          models: catalog,
-        }
+        cfg.provider[id] = shared
       },
       auth: {
         provider: id,
@@ -502,6 +528,7 @@ export function createOpenAICompatibleImageProvider({
                 init,
                 key: auth.key,
                 provider: id,
+                definitions: cache.get(account(auth.key))?.definitions ?? definitions,
                 base: api,
               })
             } catch (error) {

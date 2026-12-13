@@ -18,7 +18,8 @@ test("reference metadata distinguishes unknown, unsupported and edit-only inputs
 test("models hooks publish native Magpie routing and additive media metadata", async () => {
   for (const factory of [RightImageGemini, TwelveAIImages, WaveSpeedImages]) {
     const plugin = await factory({}, {})
-    const restore = stubFetch(async () => Response.json({ data: waveSchemas }))
+    const data = factory === WaveSpeedImages ? waveSchemas : Object.values(CATALOG.providers[plugin.auth.provider].models).map(({ id }) => ({ id }))
+    const restore = stubFetch(async () => Response.json({ data }))
     let models
     try {
       models = await plugin.provider.models({}, { auth: { type: "api", key: "fixture" } })

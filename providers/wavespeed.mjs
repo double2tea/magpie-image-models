@@ -8,8 +8,6 @@ import {
   errorResponse,
   fileByField,
   imageRefs,
-  imageModel,
-  imageProviderModels,
   jsonResponse,
   normalizeMime,
   parseDataURI,
@@ -200,7 +198,7 @@ async function generate({ requestURL, init, key, provider, base, definitions }) 
 }
 
 export async function WaveSpeedImages(input, options = {}) {
-  let definitions = Object.fromEntries(MODELS.map(([id, name, capabilities]) => [id, { name, capabilities }]))
+  const definitions = Object.fromEntries(MODELS.map(([id, name, capabilities]) => [id, { name, capabilities }]))
   const custom = options.models ?? {}
   if (!custom || typeof custom !== "object" || Array.isArray(custom)) throw new Error("models must map model IDs to capability definitions")
   for (const [id, value] of Object.entries(custom)) {
@@ -216,19 +214,12 @@ export async function WaveSpeedImages(input, options = {}) {
     }
     return models
   }
-  definitions = override(definitions)
-  const api = options.baseURL || BASE
-  const plugin = await createOpenAICompatibleImageProvider({
+  return createOpenAICompatibleImageProvider({
     id: PROVIDER, name: "WaveSpeed Images", base: BASE,
-    models: Object.entries(definitions).map(([id, model]) => [id, model.name, model.capabilities, { size: "aspect-resolution" }]),
-    generate: (request) => generate({ ...request, definitions }),
+    definitions: override(definitions), generate,
     label: "WaveSpeed API key", labelZh: "WaveSpeed API Key", placeholder: "wsk_…",
-  })(input, options)
-  plugin.provider = {
-    id: PROVIDER,
-    models: async (current, { auth, signal } = {}) => {
-      if (auth?.type !== "api" || !auth.key) throw new Error("WaveSpeed must be signed in to discover model capabilities")
-      const rows = await httpJSON(`${api}/api/v3/models`, auth.key, { signal })
+    async discover({ api, key, signal }) {
+      const rows = await httpJSON(`${api}/api/v3/models`, key, { signal })
       if (!Array.isArray(rows)) throw new Error("WaveSpeed returned no model schema list")
       const next = {}
       const excluded = []
@@ -256,11 +247,7 @@ export async function WaveSpeedImages(input, options = {}) {
       }
       if (!Object.keys(next).length) throw new Error("WaveSpeed returned no compatible image schemas")
       if (excluded.length) console.warn(`[image-models] excluded ${excluded.length} unsupported WaveSpeed schemas: ${excluded.slice(0, 3).join("; ")}`)
-      definitions = override({ ...maintained, ...next })
-      const catalog = Object.fromEntries(Object.entries(definitions).map(([id, model]) =>
-        [id, imageModel(id, model.name, model.capabilities, { size: "aspect-resolution" })]))
-      return imageProviderModels(catalog, api, current)
+      return override({ ...maintained, ...next })
     },
-  }
-  return plugin
+  })(input, options)
 }

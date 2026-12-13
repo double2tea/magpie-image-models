@@ -1,4 +1,5 @@
 import { CATALOG } from "../catalog.mjs"
+import { discoverImages } from "./discovery.mjs"
 import {
   createOpenAICompatibleImageProvider, dataURI, downloadAsBase64, errorResponse,
   fetchBytes, jsonResponse, parseDataURI, pollUntil, readImageRequest,
@@ -28,6 +29,7 @@ async function generate({ requestURL, init, key, base, definitions }) {
     body = { ...request.fields, async: true }
     const references = (body.contents ?? []).flatMap((content) => content.parts ?? [])
       .filter((part) => part.inline_data || part.inlineData || part.file_data || part.fileData)
+    if (!references.length && !definition.capabilities.generate) return errorResponse(400, "Model requires a reference image")
     if (references.length && !definition.capabilities.edit) return errorResponse(400, "Model does not support reference editing")
     if (definition.capabilities.maxReferences != null && references.length > definition.capabilities.maxReferences) {
       return errorResponse(400, `Model accepts at most ${definition.capabilities.maxReferences} reference images`)
@@ -148,9 +150,8 @@ export async function RightImageGemini(input, options = {}) {
   }
   const provider = createOpenAICompatibleImageProvider({
     id: providerID, name: "Right Code Images", base: "https://api.site/v1",
-    models: Object.entries(definitions).map(([id, model]) => [id, model.name, model.capabilities,
-      { size: model.mode === "gemini" ? "aspect-resolution" : "pixels" }]),
-    generate: (request) => generate({ ...request, definitions }),
+    definitions, generate,
+    discover: request => discoverImages({ ...request, overrides: options.models }),
     label: "Right Code API key (rightapi.io)", labelZh: "Right Code API Key（rightapi.io）", placeholder: "sk-…",
   })
   return provider(input, options)

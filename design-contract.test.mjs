@@ -61,7 +61,7 @@ test("Design understands plugin metadata when supplied directly", { skip: !desig
   } finally { globalThis.fetch = original }
 })
 
-test("current host filtering leaves Design with static config, not discovered capabilities", { skip: !design }, async () => {
+test("shared config delivers refreshed and newly discovered WaveSpeed capabilities through host filtering", { skip: !design }, async () => {
   const { discoverMedia } = await import(pathToFileURL(path.join(design, "media-sync.mjs")))
   const schemas = JSON.parse(readFileSync(new URL("./test-fixtures/wavespeed-models.json", import.meta.url))).data
   const plugin = await WaveSpeedImages({}, {})
@@ -77,14 +77,14 @@ test("current host filtering leaves Design with static config, not discovered ca
     globalThis.fetch = async () => Response.json({ data: [changed, fresh] })
     const models = await plugin.provider.models({}, { auth: { type: "api", key: "fixture" } })
     assert.equal(models[changed.model_id].supported_parameters.input_references.max, 2)
-    // The host filters extensions from /models. Config remains the startup snapshot.
+    // The host filters extensions from /models, leaving only the shared config.
     const data = Object.keys(models).map((id) => ({ id: `image-models/wavespeed/${id}`, kind: "image" }))
     globalThis.fetch = async () => Response.json({ data })
     const discovered = await discoverMedia({ baseURL: "http://gateway.test/v1", key: "fixture" }, {}, cfg.provider)
     const existing = discovered.find((entry) => entry.ref.endsWith(`/${changed.model_id}`))
     const added = discovered.find((entry) => entry.ref.endsWith(`/${fresh.model_id}`))
-    assert.equal(existing.parameters.input_references.max, 16)
-    assert.equal(added.parameters?.input_references, undefined)
-    assert.equal(added.mediaRequest, undefined)
+    assert.equal(existing.parameters.input_references.max, 2)
+    assert.deepEqual(added.parameters.input_references, { type: "range", min: 1, max: 2 })
+    assert.equal(added.mediaRequest.size, "aspect-resolution")
   } finally { globalThis.fetch = original }
 })
