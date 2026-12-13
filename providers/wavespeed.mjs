@@ -242,17 +242,21 @@ export async function WaveSpeedImages(input, options = {}) {
           excluded.push(`${id}: ${error.message}`)
         }
       }
-      // Pair only the explicitly maintained routes; never infer edit routes from names.
-      for (const [id, , capabilities] of MODELS) {
+      // Preserve catalog order and labels only for routes verified in this refresh.
+      const maintained = {}
+      for (const [id, name, capabilities] of MODELS) {
+        if (!Object.hasOwn(next, id)) continue
+        next[id].name = name
+        maintained[id] = next[id]
         const target = capabilities.editModel
-        if (next[id] && target && next[target]) {
+        if (target && next[target]) {
           Object.assign(next[id].capabilities, { edit: true, editModel: target,
             maxReferences: next[target].capabilities.maxReferences })
         }
       }
       if (!Object.keys(next).length) throw new Error("WaveSpeed returned no compatible image schemas")
       if (excluded.length) console.warn(`[image-models] excluded ${excluded.length} unsupported WaveSpeed schemas: ${excluded.slice(0, 3).join("; ")}`)
-      definitions = override(next)
+      definitions = override({ ...maintained, ...next })
       const catalog = Object.fromEntries(Object.entries(definitions).map(([id, model]) =>
         [id, imageModel(id, model.name, model.capabilities, { size: "aspect-resolution" })]))
       return imageProviderModels(catalog, api, current)

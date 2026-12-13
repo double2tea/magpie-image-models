@@ -106,6 +106,22 @@ test("WaveSpeed discovers verified schema metadata and uses it for the final req
   } finally { restore() }
 })
 
+test("WaveSpeed retains catalog labels and order only for models still returned", async () => {
+  const plugin = await WaveSpeedImages({})
+  const catalog = CATALOG.providers["image-models/wavespeed"].models
+  const ids = ["black-forest-labs/flux-3/text-to-image", "minimax/h3-image/edit"]
+  const data = ids.map(id => ({ ...waveSchemas.find(row => row.model_id === id), name: id })).reverse()
+  const restore = stubFetch(async () => Response.json({ data }))
+  try {
+    const refresh = () => plugin.provider.models({}, { auth: { type: "api", key: "fixture" } })
+    const models = await refresh()
+    assert.deepEqual(Object.keys(models), ids)
+    for (const id of ids) assert.equal(models[id].name, catalog[id].name)
+    data.pop()
+    assert.deepEqual(Object.keys(await refresh()), [ids[1]])
+  } finally { restore() }
+})
+
 test("WaveSpeed schema parser rejects unimplemented fields instead of guessing protocols", () => {
   const row = structuredClone(waveSchemas[0])
   row.api_schema.api_schemas[0].request_schema.properties.custom_control = { type: "string" }
